@@ -1,0 +1,154 @@
+name: Update AUR meridian-picture-loader
+
+# Watches crates.io for new versions of the meridian-picture-loader crate and
+# publishes them to the AUR package meridian-picture-loader: bumps pkgver, fills
+# the .crate checksum, regenerates .SRCINFO, build- and install-tests the package
+# (pacman -U), commits the result back to this repo and pushes it to the AUR.
+# crates.io has no webhook to subscribe to, so a scheduled poll does the watching;
+# workflow_dispatch runs the same job by hand for a chosen version.
+
+on:
+  schedule:
+    - cron: '0 * * * *'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Crate version to publish. Empty = latest on crates.io'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    env:
+      AUR_NAME: meridian-picture-loader
+      CRATE: meridian-picture-loader
+      # ssh takes its home from root's passwd entry, not the job HOME.
+      GIT_SSH_COMMAND: ssh -i /aur-ssh/key -o IdentitiesOnly=yes -o UserKnownHostsFile=/aur-ssh/known_hosts -o StrictHostKeyChecking=yes
+    steps:
+      - name: Install git before checkout
+        # archlinux:base-devel has no git by default; without it actions/checkout
+        # falls back to downloading a bare tarball (no .git), and later git steps fail.
+        run: pacman -Syu --noconfirm --needed git
+
+      - uses: actions/checkout@v4
+
+      - name: Set up
+        env:
+          AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          pacman -Syu --noconfirm --needed git openssh jq pacman-contrib
+          useradd -m builder
+          [ -n "$AUR_SSH_KEY" ] || { echo "AUR_SSH_KEY is not set in the repository secrets" >&2; exit 1; }
+          install -d -m 700 /aur-ssh
+          printf '%s\n' "$AUR_SSH_KEY" > /aur-ssh/key
+          chmod 600 /aur-ssh/key
+          # Fingerprint published on aur.archlinux.org.
+          echo 'aur.archlinux.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEuBKrPzbawxA/k2g6NcyV5jmqwJ2s+zpgZGZ7tpLIcN' > /aur-ssh/known_hosts
+
+      - name: Resolve the version to publish
+        id: version
+        run: |
+          set -euo pipefail
+          if [ -n "$VERSION" ]; then
+            latest="$VERSION"
+          else
+            latest="$(curl -fsSL -A "movo-aur-updater" "https://crates.io/api/v1/crates/$CRATE" | jq -r .crate.max_version)"
+          fi
+          case "$latest" in
+            ''|*[!0-9.]*) echo "Refusing to publish bad version: $latest" >&2; exit 1;;
+          esac
+          echo "latest=$latest"
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+        env:
+          VERSION: ${{ inputs.version }}
+          CRATE: meridian-picture-loader
+
+      - name: Compare with the current pkgver
+        id: compare
+        run: |
+          set -euo pipefail
+          current="$(sed -n 's/^pkgver=//p' PKGBUILD)"
+          echo "current=$current"
+          if [ "$current" = "${{ steps.version.outputs.latest }}" ]; then
+            echo "Already up to date at $current"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build and install-test the package
+        if: steps.compare.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          ver="${{ steps.version.outputs.latest }}"
+          install -d build
+          cp PKGBUILD build/
+          sed -i "s/^pkgver=.*/pkgver=$ver/" build/PKGBUILD
+          # Fetch the build dependencies as root (source PKGBUILD inside build/).
+          (source build/PKGBUILD && pacman -S --noconfirm --needed --asdeps "${depends[@]}" "${makedepends[@]}")
+          # Build as an unprivileged user (makepkg refuses root): downloads the
+          # .crate from crates.io and compiles the loader.
+          chown -R builder build
+          su builder -c 'cd build && makepkg -f --noconfirm'
+          mkdir -p dist
+          mv build/*.pkg.tar.zst dist/
+          pacman -U --noconfirm dist/*.pkg.tar.zst
+
+      - name: Update PKGBUILD and .SRCINFO
+        if: steps.compare.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          ver="${{ steps.version.outputs.latest }}"
+          # Set the new pkgver and regenerate the checksum and .SRCINFO
+          # (makepkg refuses to run as root, so do it as builder).
+          install -d -o builder wrapper
+          cp PKGBUILD .SRCINFO wrapper/
+          chown -R builder wrapper
+          sed -i "s/^pkgver=.*/pkgver=$ver/" wrapper/PKGBUILD
+          su builder -c 'cd wrapper && updpkgsums && makepkg --printsrcinfo > .SRCINFO'
+          cp wrapper/PKGBUILD wrapper/.SRCINFO .
+
+      - name: Commit the updated PKGBUILD back to the repo
+        if: steps.compare.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$PWD"
+          git config --global user.name  zsh-ncursed
+          git config --global user.email zsh.ncursed@gmail.com
+          git add PKGBUILD .SRCINFO
+          if git diff --cached --quiet; then
+            echo "No repo change"
+          else
+            git commit -m "Update meridian-picture-loader to ${{ steps.version.outputs.latest }}"
+            git push origin HEAD:main
+          fi
+
+      - name: Publish to the AUR
+        if: steps.compare.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          ver="${{ steps.version.outputs.latest }}"
+          # A push to a nonexistent AUR package creates it, so a fresh clone covers first releases too.
+          if ! git clone "ssh://aur@aur.archlinux.org/$AUR_NAME.git" aur 2>/dev/null; then
+            mkdir aur
+            (cd aur && git init -b master)
+            (cd aur && git remote add origin "ssh://aur@aur.archlinux.org/$AUR_NAME.git")
+          fi
+          cp PKGBUILD .SRCINFO aur/
+          cd aur
+          git config --global --add safe.directory "$PWD"
+          git add -f PKGBUILD .SRCINFO
+          if git diff --cached --quiet; then
+            echo "The AUR already has this version"
+            exit 0
+          fi
+          git -c user.name=zsh-ncursed -c user.email=zsh.ncursed@gmail.com \
+            commit -m "Update to $ver-1"
+          git push origin HEAD:master
