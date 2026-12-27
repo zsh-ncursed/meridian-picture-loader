@@ -34,6 +34,8 @@ jobs:
     env:
       AUR_NAME: meridian-picture-loader
       CRATE: meridian-picture-loader
+      # Works for every step that talks to GitHub (release upload, via gh).
+      GH_TOKEN: ${{ github.token }}
       # ssh takes its home from root's passwd entry, not the job HOME.
       GIT_SSH_COMMAND: ssh -i /aur-ssh/key -o IdentitiesOnly=yes -o UserKnownHostsFile=/aur-ssh/known_hosts -o StrictHostKeyChecking=yes
     steps:
@@ -47,7 +49,6 @@ jobs:
       - name: Set up
         env:
           AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           pacman -Syu --noconfirm --needed git openssh jq pacman-contrib github-cli
