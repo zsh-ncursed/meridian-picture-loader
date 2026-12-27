@@ -11,8 +11,13 @@ AUR-пакет [meridian-picture-loader](https://aur.archlinux.org/packages/meri
 
 1. поднимает `pkgver`, обновляет `sha256sums` (updpkgsums), генерирует `.SRCINFO`;
 2. собирает пакет в контейнере `archlinux:base-devel` и install-тестирует (`pacman -U`);
-3. коммитит обновлённые `PKGBUILD` и `.SRCINFO` обратно в этот репозиторий;
-4. пушит их в AUR-пакет `meridian-picture-loader`.
+3. загружает уже собранный `.pkg.tar.zst` в GitHub release `v$pkgver`
+   (`github.com/zsh-ncursed/meridian-picture-loader/releases`);
+4. коммитит обновлённые `PKGBUILD` и `.SRCINFO` обратно в этот репозиторий;
+5. пушит их в AUR-пакет `meridian-picture-loader`.
+
+Ручной запуск: **Actions → Update AUR meridian-picture-loader → Run workflow**.
+Для пересборки текущей версии (удалён/пересоздан release) — пометить `force: true`.
 
 ## Требуется (secrets)
 

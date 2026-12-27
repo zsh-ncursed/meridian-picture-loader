@@ -3,9 +3,11 @@ name: Update AUR meridian-picture-loader
 # Watches crates.io for new versions of the meridian-picture-loader crate and
 # publishes them to the AUR package meridian-picture-loader: bumps pkgver, fills
 # the .crate checksum, regenerates .SRCINFO, build- and install-tests the package
-# (pacman -U), commits the result back to this repo and pushes it to the AUR.
+# (pacman -U), uploads the built package to a GitHub release, commits the result
+# back to this repo and pushes it to the AUR.
 # crates.io has no webhook to subscribe to, so a scheduled poll does the watching;
-# workflow_dispatch runs the same job by hand for a chosen version.
+# workflow_dispatch runs the same job by hand for a chosen version (force=true
+# rebuilds and re-publishes the current version, e.g. to recreate a release).
 
 on:
   schedule:
@@ -16,6 +18,11 @@ on:
         description: 'Crate version to publish. Empty = latest on crates.io'
         required: false
         type: string
+      force:
+        description: 'Rebuild and re-publish even if the version is unchanged'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -43,7 +50,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          pacman -Syu --noconfirm --needed git openssh jq pacman-contrib
+          pacman -Syu --noconfirm --needed git openssh jq pacman-contrib github-cli
           useradd -m builder
           [ -n "$AUR_SSH_KEY" ] || { echo "AUR_SSH_KEY is not set in the repository secrets" >&2; exit 1; }
           install -d -m 700 /aur-ssh
@@ -76,12 +83,14 @@ jobs:
           set -euo pipefail
           current="$(sed -n 's/^pkgver=//p' PKGBUILD)"
           echo "current=$current"
-          if [ "$current" = "${{ steps.version.outputs.latest }}" ]; then
+          if [ "$current" = "${{ steps.version.outputs.latest }}" ] && [ "$FORCE" != "true" ]; then
             echo "Already up to date at $current"
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
+        env:
+          FORCE: ${{ inputs.force }}
 
       - name: Build and install-test the package
         if: steps.compare.outputs.changed == 'true'
@@ -101,6 +110,20 @@ jobs:
           mkdir -p dist
           mv build/*.pkg.tar.zst dist/
           pacman -U --noconfirm dist/*.pkg.tar.zst
+
+      - name: Publish the package to a GitHub release
+        if: steps.compare.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          ver="${{ steps.version.outputs.latest }}"
+          assets=(dist/*.pkg.tar.zst)
+          if gh release view "v$ver" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "v$ver" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "v$ver" "${assets[@]}" --repo "$GITHUB_REPOSITORY" \
+              --title "meridian-picture-loader $ver" \
+              --notes "Prebuilt Arch package of meridian-picture-loader $ver (built from crates.io in CI and install-tested)."
+          fi
 
       - name: Update PKGBUILD and .SRCINFO
         if: steps.compare.outputs.changed == 'true'
