@@ -93,10 +93,11 @@ jobs:
           sed -i "s/^pkgver=.*/pkgver=$ver/" build/PKGBUILD
           # Fetch the build dependencies as root (source PKGBUILD inside build/).
           (source build/PKGBUILD && pacman -S --noconfirm --needed --asdeps "${depends[@]}" "${makedepends[@]}")
-          # Build as an unprivileged user (makepkg refuses root): downloads the
-          # .crate from crates.io and compiles the loader.
+          # Build as an unprivileged user (makepkg refuses root). First updpkgsums
+          # downloads the new .crate and fills its sha256 (the committed checksum
+          # is for the previous version), then makepkg compiles the loader.
           chown -R builder build
-          su builder -c 'cd build && makepkg -f --noconfirm'
+          su builder -c 'cd build && updpkgsums && makepkg -f --noconfirm'
           mkdir -p dist
           mv build/*.pkg.tar.zst dist/
           pacman -U --noconfirm dist/*.pkg.tar.zst
