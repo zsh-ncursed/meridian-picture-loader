@@ -177,6 +177,9 @@ jobs:
           for spec in "meridian-picture-loader:." "meridian-picture-loader-bin:meridian-picture-loader-bin"; do
             pkg="${spec%%:*}"; src="${spec##*:}"
             echo "== publishing $pkg (from ./$src) =="
+            # Always operate from the workspace root: the previous iteration
+            # may have cd'd into its own AUR clone.
+            cd "$GITHUB_WORKSPACE"
             # A push to a nonexistent AUR package creates it, so a fresh clone covers first releases too.
             if ! git clone "ssh://aur@aur.archlinux.org/$pkg.git" "$GITHUB_WORKSPACE/aur-$pkg" 2>/dev/null; then
               mkdir -p "$GITHUB_WORKSPACE/aur-$pkg"
