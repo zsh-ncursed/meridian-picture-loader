@@ -1,10 +1,12 @@
 name: Update AUR meridian-picture-loader
 
 # Watches crates.io for new versions of the meridian-picture-loader crate and
-# publishes them to the AUR package meridian-picture-loader: bumps pkgver, fills
-# the .crate checksum, regenerates .SRCINFO, build- and install-tests the package
-# (pacman -U), uploads the built package to a GitHub release, commits the result
-# back to this repo and pushes it to the AUR.
+# publishes them to the AUR packages meridian-picture-loader and
+# meridian-picture-loader-bin: bumps pkgver, fills the .crate checksum,
+# regenerates .SRCINFO, build- and install-tests the package (pacman -U),
+# uploads the built package to a GitHub release, refreshes the prebuilt -bin
+# wrapper (pkgver + artifact sha256), commits everything back to this repo and
+# pushes it to both AUR packages.
 # crates.io has no webhook to subscribe to, so a scheduled poll does the watching;
 # workflow_dispatch runs the same job by hand for a chosen version (force=true
 # rebuilds and re-publishes the current version, e.g. to recreate a release).
@@ -131,14 +133,26 @@ jobs:
         run: |
           set -euo pipefail
           ver="${{ steps.version.outputs.latest }}"
-          # Set the new pkgver and regenerate the checksum and .SRCINFO
-          # (makepkg refuses to run as root, so do it as builder).
+          # sha256 of the built artifact, for the prebuilt wrapper package.
+          sha="$(sha256sum "dist/meridian-picture-loader-${ver}-1-x86_64.pkg.tar.zst" | cut -d' ' -f1)"
+          echo "artifact sha256=$sha"
+
+          # Source package: PKGBUILD + .SRCINFO at the repo root.
           install -d -o builder wrapper
           cp PKGBUILD .SRCINFO wrapper/
           chown -R builder wrapper
           sed -i "s/^pkgver=.*/pkgver=$ver/" wrapper/PKGBUILD
           su builder -c 'cd wrapper && updpkgsums && makepkg --printsrcinfo > .SRCINFO'
           cp wrapper/PKGBUILD wrapper/.SRCINFO .
+
+          # Prebuilt wrapper package (no build): pkgver + artifact checksum.
+          install -d -o builder wrapperbin
+          cp meridian-picture-loader-bin/PKGBUILD wrapperbin/
+          chown -R builder wrapperbin
+          sed -i -e "s/^pkgver=.*/pkgver=$ver/" \
+                 -e "s/^sha256sums=(.*)/sha256sums=('$sha')/" wrapperbin/PKGBUILD
+          su builder -c 'cd wrapperbin && makepkg --printsrcinfo > .SRCINFO'
+          cp wrapperbin/PKGBUILD wrapperbin/.SRCINFO meridian-picture-loader-bin/
 
       - name: Commit the updated PKGBUILD back to the repo
         if: steps.compare.outputs.changed == 'true'
@@ -147,11 +161,11 @@ jobs:
           git config --global --add safe.directory "$PWD"
           git config --global user.name  zsh-ncursed
           git config --global user.email zsh.ncursed@gmail.com
-          git add PKGBUILD .SRCINFO
+          git add PKGBUILD .SRCINFO meridian-picture-loader-bin/PKGBUILD meridian-picture-loader-bin/.SRCINFO
           if git diff --cached --quiet; then
             echo "No repo change"
           else
-            git commit -m "Update meridian-picture-loader to ${{ steps.version.outputs.latest }}"
+            git commit -m "Update meridian-picture-loader (and -bin) to ${{ steps.version.outputs.latest }}"
             git push origin HEAD:main
           fi
 
@@ -160,20 +174,24 @@ jobs:
         run: |
           set -euo pipefail
           ver="${{ steps.version.outputs.latest }}"
-          # A push to a nonexistent AUR package creates it, so a fresh clone covers first releases too.
-          if ! git clone "ssh://aur@aur.archlinux.org/$AUR_NAME.git" aur 2>/dev/null; then
-            mkdir aur
-            (cd aur && git init -b master)
-            (cd aur && git remote add origin "ssh://aur@aur.archlinux.org/$AUR_NAME.git")
-          fi
-          cp PKGBUILD .SRCINFO aur/
-          cd aur
-          git config --global --add safe.directory "$PWD"
-          git add -f PKGBUILD .SRCINFO
-          if git diff --cached --quiet; then
-            echo "The AUR already has this version"
-            exit 0
-          fi
-          git -c user.name=zsh-ncursed -c user.email=zsh.ncursed@gmail.com \
-            commit -m "Update to $ver-1"
-          git push origin HEAD:master
+          for spec in "meridian-picture-loader:." "meridian-picture-loader-bin:meridian-picture-loader-bin"; do
+            pkg="${spec%%:*}"; src="${spec##*:}"
+            echo "== publishing $pkg (from ./$src) =="
+            # A push to a nonexistent AUR package creates it, so a fresh clone covers first releases too.
+            if ! git clone "ssh://aur@aur.archlinux.org/$pkg.git" "$GITHUB_WORKSPACE/aur-$pkg" 2>/dev/null; then
+              mkdir -p "$GITHUB_WORKSPACE/aur-$pkg"
+              (cd "$GITHUB_WORKSPACE/aur-$pkg" && git init -b master)
+              (cd "$GITHUB_WORKSPACE/aur-$pkg" && git remote add origin "ssh://aur@aur.archlinux.org/$pkg.git")
+            fi
+            cp "$src/PKGBUILD" "$src/.SRCINFO" "$GITHUB_WORKSPACE/aur-$pkg/"
+            cd "$GITHUB_WORKSPACE/aur-$pkg"
+            git config --global --add safe.directory "$PWD"
+            git add -f PKGBUILD .SRCINFO
+            if git diff --cached --quiet; then
+              echo "$pkg: the AUR already has this version"
+            else
+              git -c user.name=zsh-ncursed -c user.email=zsh.ncursed@gmail.com \
+                commit -m "Update to $ver-1"
+              git push origin HEAD:master
+            fi
+          done
